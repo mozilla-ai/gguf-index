@@ -294,6 +294,64 @@ def identify(file_paths: tuple[str, ...], json_path: str | None, sqlite_path: st
         sys.exit(1)
 
 
+@cli.command()
+@click.argument("file_paths", nargs=-1, required=True, type=click.Path(exists=True))
+@click.option("--diff", "with_diff", is_flag=True, help="Explain what changed by reading only the GGUF headers (a few MB)")
+@click.option("--token", envvar="HF_TOKEN", help="HuggingFace token (or set HF_TOKEN)")
+@click.option("--json-path", type=click.Path(), help="Path to JSON index file")
+@click.option("--sqlite-path", type=click.Path(), help="Path to SQLite database file")
+@click.option("--json/--no-json", "use_json", default=False, help="Also use JSON storage (opt-in)")
+@click.option("--sqlite/--no-sqlite", "use_sqlite", default=True, help="Use SQLite storage")
+def outdated(file_paths: tuple[str, ...], with_diff: bool, token: str | None, json_path: str | None, sqlite_path: str | None, use_json: bool, use_sqlite: bool):
+    """Check whether local GGUF file(s) were replaced by a newer version on the Hub.
+
+    Each file is identified locally (SHA256 lookup in the index, nothing is uploaded),
+    then the Hub is asked for the current version of the same repo/filename.
+    Exits with status 1 if any file is outdated.
+    """
+    from .api import HuggingFaceAPI
+    from .outdated import OUTDATED, REMOVED, UP_TO_DATE, check_entry
+
+    index = get_index(json_path, sqlite_path, use_json, use_sqlite)
+    api = HuggingFaceAPI(token=get_hf_token(token))
+    any_outdated = False
+
+    for file_path in file_paths:
+        path = Path(file_path)
+        with console.status(f"Computing SHA256 of {path.name}..."):
+            sha256, entries = index.identify_file(path)
+        console.print(f"\n[cyan]File:[/cyan] {path.name}")
+        if not entries:
+            console.print("[yellow]Not in index: cannot tell which repo it came from[/yellow]")
+            continue
+
+        seen = set()
+        for entry in entries:
+            key = (entry.repo_id, entry.filename)
+            if key in seen:
+                continue
+            seen.add(key)
+            result = check_entry(api, entry, with_diff=with_diff)
+            where = f"{entry.repo_id}/{entry.filename} @ {entry.revision[:12]}"
+            if result.status == UP_TO_DATE:
+                console.print(f"  [green]up to date[/green]  {where}")
+            elif result.status == REMOVED:
+                console.print(f"  [yellow]removed upstream[/yellow]  {where}")
+            elif result.status == OUTDATED:
+                any_outdated = True
+                n = len(result.newer_commits)
+                console.print(f"  [red]outdated[/red]  {where}: {n} newer version(s)")
+                for c in result.newer_commits:
+                    console.print(f"    {str(c['date'])[:10]}  {c['id'][:12]}  {c['title']}")
+                if result.diff:
+                    console.print(f"    tensor data: [bold]{result.diff['tensors']}[/bold]")
+                    for k, v in result.diff["metadata_changed"].items():
+                        console.print(f"    {v:8} {k}")
+
+    if any_outdated:
+        sys.exit(1)
+
+
 @cli.command(name="export")
 @click.option("--output", "-o", type=click.Path(), help="Output file path (default: stdout for json/jsonl, required for parquet)")
 @click.option("--format", "-f", "fmt", type=click.Choice(["parquet", "json", "jsonl"]), default="parquet", help="Output format (default: parquet)")

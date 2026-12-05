@@ -67,6 +67,32 @@ Compute the SHA256 of a local file and look it up in the index:
 gguf-index identify /path/to/model.gguf
 ```
 
+### Check Whether a Local File Is Outdated
+
+Quantizers often fix GGUF files in place, uploading a new file under the same name.
+`outdated` identifies each local file through the index (the SHA256 is computed locally,
+nothing about your files is sent), then asks the Hub for the current version of the same
+repo/filename and lists the commits that actually changed it:
+
+```bash
+gguf-index add unsloth/Qwen3-1.7B-GGUF --revisions 0   # index full history first
+gguf-index outdated ~/models/Qwen3-1.7B-Q8_0.gguf --diff
+```
+
+```
+File: Qwen3-1.7B-Q8_0.gguf
+  outdated  unsloth/Qwen3-1.7B-GGUF/Qwen3-1.7B-Q8_0.gguf @ 9193700074c2: 1 newer version(s)
+    2025-05-09  0c2ffa878ba0  Upload folder using huggingface_hub
+    tensor data: metadata_only
+    changed  quantize.imatrix.chunks_count
+    changed  tokenizer.chat_template
+```
+
+`--diff` reads only the GGUF headers of both versions with HTTP range requests (a few MB) and
+reports changed metadata keys plus a tensor-data verdict: `metadata_only` (same layout, sampled
+tensor bytes identical), `weights_changed` (same layout, different bytes) or `requantized`
+(tensor names, shapes or types differ). The command exits with status 1 if any file is outdated.
+
 ### Export Index
 
 Export the index for sharing. Default format is Parquet (optimized for HuggingFace datasets):
